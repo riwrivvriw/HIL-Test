@@ -505,6 +505,7 @@ int main(void)
     LOG_INF(" STM32H5 HIL Plant Simulator Initializing...     ");
     LOG_INF(" GI Insufflator, Audio Leak & Camera Mock Core    ");
     LOG_INF(" OS: Zephyr RTOS | Target: Nucleo-H563ZI         ");
+    LOG_INF(" CI/CD: Automated Trigger Test Verified          ");
     LOG_INF("==================================================");
 
     k_mutex_init(&g_i2c_mutex);
