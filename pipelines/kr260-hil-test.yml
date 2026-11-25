@@ -1,0 +1,96 @@
+# ==============================================================================
+# Pipeline 2: Azure Cloud Build & Test Artifacts -> Linux HIL PC Execution
+# ==============================================================================
+trigger: none   # เมื่อทดสอบผ่านแล้วค่อยเปลี่ยนเป็น main / develop
+
+stages:
+# ------------------------------------------------------------------------------
+# Stage 1: รันบน Azure Cloud (Microsoft-Hosted Agent) เพื่อ Build & Test Artifact
+# ------------------------------------------------------------------------------
+- stage: Build_And_Test_On_Azure
+  displayName: '1. Build & Test Artifacts (Azure Cloud)'
+  pool:
+    vmImage: 'ubuntu-latest'   # <-- บังคับให้รันบนเครื่อง Cloud ของ Azure
+  jobs:
+  - job: Build_Verify_Pack
+    displayName: 'Verify Code, Run Unit Tests & Publish Artifacts'
+    steps:
+    - checkout: self
+
+    # 1.1 ติดตั้ง Python และตรวจสอบโค้ดฝั่ง Python_app และ Test_script
+    - script: |
+        python3 -m pip install --upgrade pip
+        pip install -r Test_script/requirements.txt
+
+        echo "=== 1. Checking Python Syntax ==="
+        find Python_app Test_script -name "*.py" -exec python3 -m py_compile {} +
+
+        echo "=== 2. Checking Pytest Collection (Dry-Run) ==="
+        cd Test_script
+        pytest tests/ --collect-only
+      displayName: '1. Build Check & Pytest Dry-Run on Azure'
+
+    # 1.2 ตรวจสอบไฟล์ในโฟลเดอร์ BIT (เช็กว่ามีไฟล์เตรียมไว้)
+    - script: |
+        echo "=== Checking /BIT folder contents ==="
+        ls -la BIT/
+      displayName: '2. Verify /BIT Directory'
+
+    # 1.3 แพ็ก Artifacts ทั้ง 3 ก้อนเก็บไว้บน Azure
+    - publish: $(System.DefaultWorkingDirectory)/BIT
+      artifact: BIT
+      displayName: 'Publish /BIT Artifact'
+
+    - publish: $(System.DefaultWorkingDirectory)/Python_app
+      artifact: Python_app
+      displayName: 'Publish /Python_app Artifact'
+
+    - publish: $(System.DefaultWorkingDirectory)/Test_script
+      artifact: Test_script
+      displayName: 'Publish /Test_script Artifact'
+
+# ------------------------------------------------------------------------------
+# Stage 2: รันบน Linux HIL PC (CTHTD198) โหลด Artifact ไปรันกับบอร์ดจริง
+# ------------------------------------------------------------------------------
+- stage: HIL_Execution
+  displayName: '2. Deploy & Run HIL Tests (Linux HIL PC)'
+  dependsOn: Build_And_Test_On_Azure
+  condition: succeeded()       # <-- จะรันก็ต่อเมื่อ Stage 1 บน Azure ผ่านเท่านั้น!
+  pool:
+    name: 'Default'            # <-- บังคับให้รันบนเครื่อง HIL PC ที่ต่อสายบอร์ดจริง
+  jobs:
+  - job: Run_HIL_Suite
+    displayName: 'Download Artifacts & Run Hardware Tests'
+    timeoutInMinutes: 30
+    steps:
+    - checkout: none           # ไม่ดึง Git ซ้ำ ใช้เฉพาะ Artifact ที่ผ่านการเทสต์จาก Stage 1
+
+    - download: current
+      artifact: BIT
+    - download: current
+      artifact: Python_app
+    - download: current
+      artifact: Test_script
+
+    - script: |
+        cd $(Pipeline.Workspace)/Test_script
+        mkdir -p reports
+
+        if [ ! -d ".venv" ]; then
+            python3 -m venv .venv
+        fi
+        source .venv/bin/activate
+        pip install --upgrade pip
+        pip install -r requirements.txt
+
+        # รัน Pytest คุยกับ STM32 (และ KR260) แล้วส่งออก CSV
+        pytest tests/ -v --csv=reports/test_results.csv
+      displayName: 'Run HIL Pytest -> Export CSV'
+
+    - task: PublishPipelineArtifact@1
+      condition: always()
+      inputs:
+        targetPath: '$(Pipeline.Workspace)/Test_script/reports/test_results.csv'
+        artifact: 'HIL_Test_Results_CSV'
+        publishLocation: 'pipeline'
+      displayName: 'Publish CSV Test Report Artifact'

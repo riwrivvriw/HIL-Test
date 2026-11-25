@@ -1,0 +1,63 @@
+# ==============================================================================
+# Pipeline 1: STM32H563ZI Plant Simulator (Build & Self-Healing Flash)
+# ==============================================================================
+trigger:
+  branches:
+    include:
+      - main
+      - develop
+  paths:
+    include:
+      - stm32_firmware/*
+
+pool:
+  name: 'hil'
+
+variables:
+  ZEPHYR_ENV_SH: '/home/tdcadmin/zephyrproject/zephyr/zephyr-env.sh'
+  ZEPHYR_VENV: '/home/tdcadmin/zephyrproject/.venv/bin/activate'
+  ZEPHYR_SDK_INSTALL_DIR: '/home/tdcadmin/zephyr-sdk-0.17.4'
+
+stages:
+  - stage: Build_And_Flash_STM32
+    displayName: 'Build & Flash STM32 Firmware'
+    jobs:
+      - job: Flash_STM32
+        displayName: 'West Clean Build & Self-Healing Flash (nucleo_h563zi)'
+        timeoutInMinutes: 20
+        steps:
+          - checkout: self
+
+          # 1. Clean Build (-p always เหมือน make build)
+          - bash: |
+              set -e
+              source "$(ZEPHYR_VENV)"
+              source "$(ZEPHYR_ENV_SH)"
+              export ZEPHYR_SDK_INSTALL_DIR="$(ZEPHYR_SDK_INSTALL_DIR)"
+
+              cd stm32_firmware
+              west build -p always -b nucleo_h563zi .
+            displayName: '1. Clean Build STM32 Firmware (Pristine)'
+
+          # 2. ปลดล็อกพอร์ต Serial -> Flash ผ่าน ST-Link -> Fallback ลง Mass Storage
+          - bash: |
+              set -e
+              source "$(ZEPHYR_VENV)"
+              source "$(ZEPHYR_ENV_SH)"
+              export ZEPHYR_SDK_INSTALL_DIR="$(ZEPHYR_SDK_INSTALL_DIR)"
+
+              cd stm32_firmware
+
+              echo "=== ปลดล็อกพอร์ต Serial ที่อาจค้างอยู่ ==="
+              lsof -t /dev/ttyACM* 2>/dev/null | xargs -r kill -9 2>/dev/null || true
+
+              echo "=== ทำการ Flash ผ่าน ST-Link (Reset + Erase + Program อัตโนมัติ) ==="
+              west flash || ( \
+                echo "=== [Self-Healing] west flash failed. Attempting Mass Storage fallback... ===" && \
+                ( \
+                  cp build/zephyr/zephyr.bin /media/$USER/NOD*/ 2>/dev/null || \
+                  cp build/zephyr/zephyr.bin /run/media/$USER/NOD*/ 2>/dev/null \
+                ) && \
+                echo "=== [Self-Healing] Successfully flashed zephyr.bin via Nucleo Mass Storage! ===" \
+              )
+            displayName: '2. Flash STM32 (Self-Healing)'
