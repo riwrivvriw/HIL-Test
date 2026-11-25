@@ -102,7 +102,7 @@
  * - PB15 (Arduino D17) : SD / Serial Data Out
  */
 &i2s2 {
-    pinctrl-0 = <&i2s2_ck_pb13 &i2s2_ws_pb12 &i2s2_sdo_pb15>;
+    pinctrl-0 = <&i2s2_ck_pb13 &i2s2_ws_pb12 &spi2_mosi_pb15>;
     pinctrl-names = "default";
     status = "okay";
 };
