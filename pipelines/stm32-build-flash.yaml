@@ -6,6 +6,7 @@ trigger:
     include:
       - main
       - develop
+      - task/*
   paths:
     include:
       - stm32_firmware/*
