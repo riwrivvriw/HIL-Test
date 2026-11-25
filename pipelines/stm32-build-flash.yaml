@@ -28,7 +28,6 @@ stages:
         steps:
           - checkout: self
 
-          # 1. Clean Build (-p always เหมือน make build)
           - bash: |
               set -e
               source "$(ZEPHYR_VENV)"
@@ -39,7 +38,6 @@ stages:
               west build -p always -b nucleo_h563zi .
             displayName: '1. Clean Build STM32 Firmware (Pristine)'
 
-          # 2. ปลดล็อกพอร์ต Serial -> Flash ผ่าน ST-Link -> Fallback ลง Mass Storage
           - bash: |
               set -e
               source "$(ZEPHYR_VENV)"
