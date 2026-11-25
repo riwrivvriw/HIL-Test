@@ -9,6 +9,7 @@ trigger:
     include:
       - stm32_firmware/**
       - stm32_firmware/*
+      - pipelines/stm32-build-flash.yaml
 
 pool:
   name: 'hil'
@@ -37,6 +38,11 @@ stages:
               cd stm32_firmware
               west build -p always -b nucleo_h563zi .
             displayName: '1. Clean Build STM32 Firmware (Pristine)'
+          
+          #this step Publish the artifact to Azure DevOps
+          - publish: stm32_firmware/build/zephyr/zephyr.hex
+            artifact: stm32-firmware-hex
+            displayName: "Publish zephyr.hex Artifact"
 
           - bash: |
               set -e
