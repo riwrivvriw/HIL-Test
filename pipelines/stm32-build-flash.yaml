@@ -4,11 +4,10 @@
 trigger:
   branches:
     include:
-      - main
-      - develop
-      - task/*
+      - '*'
   paths:
     include:
+      - stm32_firmware/**
       - stm32_firmware/*
 
 pool:
