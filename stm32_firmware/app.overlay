@@ -96,10 +96,6 @@
     status = "disabled";
 };
 
-&ucpd1 {
-    status = "disabled";
-};
-
 /* I2S2: จำลอง Digital MEMS Microphone สำหรับสัญญาณเสียงลมรั่ว (Leak Audio)
  * - PB13 (Arduino D18) : BCLK
  * - PB12 (Arduino D19) : WS / LRCLK
