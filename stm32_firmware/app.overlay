@@ -79,7 +79,6 @@
         compatible = "zephyr,i2c-target-eeprom";
         reg = <0x58>;
         size = <256>;
-        auto-register;
     };
 };
 
@@ -96,14 +95,23 @@
     status = "disabled";
 };
 
+#ifdef HAS_NUCLEO_UCPD1
+&ucpd1 {
+    status = "disabled";
+};
+#endif
+
 /* I2S2: จำลอง Digital MEMS Microphone สำหรับสัญญาณเสียงลมรั่ว (Leak Audio)
  * - PB13 (Arduino D18) : BCLK
  * - PB12 (Arduino D19) : WS / LRCLK
  * - PB15 (Arduino D17) : SD / Serial Data Out
  */
 &i2s2 {
+#ifdef HAS_I2S2_SDO_PB15
+    pinctrl-0 = <&i2s2_ck_pb13 &i2s2_ws_pb12 &i2s2_sdo_pb15>;
+#else
     pinctrl-0 = <&i2s2_ck_pb13 &i2s2_ws_pb12 &spi2_mosi_pb15>;
+#endif
     pinctrl-names = "default";
     status = "okay";
 };
-
