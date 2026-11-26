@@ -112,13 +112,16 @@ stages:
               pytest tests/ -v -s \
                 --csv=reports/test_results.csv \
                 --junitxml=reports/junit.xml || true
+
+              echo "=== 4. Generated Report Files ==="
+              ls -la reports/
             displayName: 'Run HIL Pytest -> Generate CSV & XML'
 
-          # 4. อัปโหลดผลลัพธ์ CSV เข้า Azure Artifacts
+          # 4. อัปโหลดผลลัพธ์ CSV ทั้งหมด (รวมไฟล์ Timestamp) เข้า Azure Artifacts
           - task: PublishPipelineArtifact@1
             condition: always()
             inputs:
-              targetPath: '$(Pipeline.Workspace)/test_script/reports/test_results.csv'
+              targetPath: '$(Pipeline.Workspace)/test_script/reports'
               artifact: 'HIL_Test_Results_CSV'
               publishLocation: 'pipeline'
             displayName: 'Publish CSV Test Report Artifact'

@@ -111,7 +111,20 @@ def pytest_sessionfinish(session, exitstatus):
     if not csv_option or csv_option.strip().lower() in ("none", "false", "0"):
         return
 
-    csv_path = os.path.abspath(csv_option)
+    now_str = datetime.now().strftime("%Y-%m-%d_%H-%M")
+
+    # กำหนด path สำหรับไฟล์ที่มี Timestamp (เช่น test_results_2026-11-26_09-37.csv)
+    if "{timestamp}" in csv_option:
+        csv_path = os.path.abspath(csv_option.replace("{timestamp}", now_str))
+        latest_path = None
+    elif csv_option == "auto" or os.path.basename(csv_option) == "test_results.csv":
+        csv_dir = os.path.dirname(os.path.abspath(csv_option)) if csv_option != "auto" else os.path.abspath("reports")
+        csv_path = os.path.join(csv_dir, f"test_results_{now_str}.csv")
+        latest_path = os.path.join(csv_dir, "test_results.csv")
+    else:
+        csv_path = os.path.abspath(csv_option)
+        latest_path = None
+
     os.makedirs(os.path.dirname(csv_path), exist_ok=True)
 
     fieldnames = [
@@ -146,4 +159,12 @@ def pytest_sessionfinish(session, exitstatus):
         writer.writeheader()
         writer.writerows(rows)
 
-    print(f"\n[HIL CSV Report] Saved {len(rows)} test results to: {csv_path}")
+    print(f"\n[HIL CSV Report] Saved timestamped report to: {csv_path}")
+
+    # สร้างไฟล์สำเนา test_results.csv เพื่อรองรับ pipeline หรือเครื่องมือที่อ้างอิงชื่อคงที่
+    if latest_path and latest_path != csv_path:
+        with open(latest_path, mode="w", newline="", encoding="utf-8") as f:
+            writer = csv.DictWriter(f, fieldnames=fieldnames)
+            writer.writeheader()
+            writer.writerows(rows)
+        print(f"[HIL CSV Report] Updated latest copy to: {latest_path}")
