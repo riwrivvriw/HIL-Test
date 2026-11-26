@@ -85,6 +85,8 @@ stages:
           - bash: |
               set -e
               cd $(Pipeline.Workspace)/test_script
+              # ล้างโฟลเดอร์ reports ของรอบก่อนหน้า ป้องกันไฟล์เก่าสะสมในเครื่อง Self-hosted Agent
+              rm -rf reports
               mkdir -p reports
 
               # 1. ปลดล็อกพอร์ต Serial ของ STM32 (/dev/ttyACM*) ป้องกันพอร์ตชน
