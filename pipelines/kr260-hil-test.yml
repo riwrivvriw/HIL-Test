@@ -50,19 +50,13 @@ stages:
         steps:
           - checkout: self
 
-          # 1.1 ติดตั้ง Python Dependencies และตรวจสอบความถูกต้องของ Testbench
+          # 1.1 ตรวจสอบความถูกต้องของสคริปต์ทดสอบ (Pure Python Syntax Check - Zero Network Dependency)
           - bash: |
               set -e
-              python3 -m pip install --upgrade pip
-              pip install -r test_script/requirements.txt
-
-              echo "=== 1. Checking Test Script Python Syntax ==="
+              echo "=== 1. Verifying Test Script Python Syntax (Cloud Fail-Fast Gate) ==="
               find test_script -name "*.py" -exec python3 -m py_compile {} +
-
-              echo "=== 2. Checking Pytest Collection (Dry-Run) ==="
-              cd test_script
-              pytest tests/ --collect-only
-            displayName: '1. Syntax Check & Pytest Dry-Run on Azure'
+              echo ">> All test scripts in /test_script compiled successfully (No syntax errors)."
+            displayName: '1. Syntax & Integrity Check on Azure (Cloud)'
 
           # 1.2 แพ็ก Artifact เฉพาะส่วนชุดทดสอบ (Test Scripts & Clinical Scenarios)
           - publish: $(System.DefaultWorkingDirectory)/test_script
@@ -104,7 +98,6 @@ stages:
                   python3 -m venv .venv
               fi
               source .venv/bin/activate
-              pip install --upgrade pip
               pip install -r requirements.txt
 
               # 3. รัน Pytest คุยกับ STM32 (และ KR260) พร้อมส่งออก CSV และ JUnit XML
