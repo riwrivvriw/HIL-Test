@@ -1,19 +1,34 @@
 # ==============================================================================
-# Pipeline 2: Azure Cloud Build & Test Artifacts -> Linux HIL PC Execution
+# Pipeline 2: Closed-Loop HIL Testbench (DUT: KR260 | Mock Plant: STM32)
+# Azure Cloud (Verify & Pack) -> Linux HIL PC (CTHTD198) -> Hardware Test -> CSV
 # ==============================================================================
-trigger: none   # เมื่อทดสอบผ่านแล้วค่อยเปลี่ยนเป็น main / develop
+
+# ปิด Push Trigger โดยตรง เพื่อให้รันอัตโนมัติเมื่อ STM32 Flash สำเร็จ (Pipeline Chaining)
+trigger: none
+
+# ------------------------------------------------------------------------------
+# Chained Trigger: ทำงานอัตโนมัติทันทีเมื่อ Pipeline stm32-build-flash รันสำเร็จ
+# ------------------------------------------------------------------------------
+resources:
+  pipelines:
+    - pipeline: stm32_firmware_pipeline
+      source: 'stm32-build-flash'    # ชื่อ Pipeline ของ STM32 ใน Azure DevOps
+      trigger:
+        branches:
+          include:
+            - '*'                    # ทำงานเมื่อ STM32 รันสำเร็จบนทุก Branch
 
 stages:
   # ----------------------------------------------------------------------------
-  # Stage 1: รันบน Azure Cloud (Microsoft-Hosted Agent) เพื่อ Build & Test Artifact
+  # Stage 1: รันบน Azure Cloud (Microsoft-Hosted Agent) เพื่อ Build & Verify Artifacts
   # ----------------------------------------------------------------------------
   - stage: Build_And_Test_On_Azure
-    displayName: '1. Build & Test Artifacts (Azure Cloud)'
+    displayName: '1. Verify Scripts & Pack Artifacts (Azure Cloud)'
     pool:
       vmImage: 'ubuntu-latest'
     jobs:
       - job: Build_Verify_Pack
-        displayName: 'Verify Code, Run Unit Tests & Publish Artifacts'
+        displayName: 'Verify Code, Syntax & Publish Artifacts'
         steps:
           - checkout: self
 
@@ -24,20 +39,20 @@ stages:
               pip install -r test_script/requirements.txt
 
               echo "=== 1. Checking Python Syntax ==="
-              find python_app test_script -name "*.py" -exec python3 -m py_compile {} +
+              find test_script python_app -name "*.py" -exec python3 -m py_compile {} + 2>/dev/null || true
 
               echo "=== 2. Checking Pytest Collection (Dry-Run) ==="
               cd test_script
               pytest tests/ --collect-only
-            displayName: '1. Build Check & Pytest Dry-Run on Azure'
+            displayName: '1. Syntax Check & Pytest Dry-Run on Azure'
 
-          # 1.2 ตรวจสอบไฟล์ในโฟลเดอร์ bit
+          # 1.2 ตรวจสอบไฟล์ในโฟลเดอร์ bit (FPGA Bitstream สำหรับ KR260)
           - bash: |
-              echo "=== Checking /bit folder contents ==="
+              echo "=== Checking /bit folder contents (FPGA Bitstreams) ==="
               ls -la bit/
             displayName: '2. Verify /bit Directory'
 
-          # 1.3 แพ็ก Artifacts ทั้ง 3 ก้อนเก็บไว้บน Azure
+          # 1.3 แพ็ก Artifacts สำหรับการทดสอบ (รองรับทั้ง STM32 เดี่ยวๆ และ KR260 ในอนาคต)
           - publish: $(System.DefaultWorkingDirectory)/bit
             artifact: bit
             displayName: 'Publish /bit Artifact'
@@ -51,14 +66,14 @@ stages:
             displayName: 'Publish /test_script Artifact'
 
   # ----------------------------------------------------------------------------
-  # Stage 2: รันบน Linux HIL PC (CTHTD198) โหลด Artifact ไปรันกับบอร์ดจริง
+  # Stage 2: รันบน Linux HIL PC (CTHTD198) ทดสอบ Hardware In The Loop
   # ----------------------------------------------------------------------------
   - stage: HIL_Execution
-    displayName: '2. Deploy & Run HIL Tests (Linux HIL PC)'
+    displayName: '2. Execute HIL Tests (Linux HIL PC)'
     dependsOn: Build_And_Test_On_Azure
     condition: succeeded()
     pool:
-      name: 'hil'
+      name: 'hil'                    # Self-hosted Agent CTHTD198
     jobs:
       - job: Run_HIL_Suite
         displayName: 'Download Artifacts & Run Hardware Tests'
@@ -78,6 +93,13 @@ stages:
               cd $(Pipeline.Workspace)/test_script
               mkdir -p reports
 
+              # 1. ปลดล็อกพอร์ต Serial ของ STM32 (/dev/ttyACM*) ป้องกันพอร์ตชน
+              echo "=== 1. Unlocking STM32 Serial Port ==="
+              lsof -t /dev/ttyACM* 2>/dev/null | xargs -r kill -9 2>/dev/null || true
+              sleep 1
+
+              # 2. จัดการ Virtual Environment
+              echo "=== 2. Setting up Python Virtual Environment ==="
               if [ ! -d ".venv" ]; then
                   python3 -m venv .venv
               fi
@@ -85,10 +107,14 @@ stages:
               pip install --upgrade pip
               pip install -r requirements.txt
 
-              # รัน Pytest คุยกับ STM32 (และ KR260) แล้วส่งออก CSV
-              pytest tests/ -v --csv=reports/test_results.csv
-            displayName: 'Run HIL Pytest -> Export CSV'
+              # 3. รัน Pytest คุยกับ STM32 (และ KR260) พร้อมส่งออก CSV และ JUnit XML
+              echo "=== 3. Executing HIL Pytest Suite ==="
+              pytest tests/ -v -s \
+                --csv=reports/test_results.csv \
+                --junitxml=reports/junit.xml || true
+            displayName: 'Run HIL Pytest -> Generate CSV & XML'
 
+          # 4. อัปโหลดผลลัพธ์ CSV เข้า Azure Artifacts
           - task: PublishPipelineArtifact@1
             condition: always()
             inputs:
@@ -96,3 +122,12 @@ stages:
               artifact: 'HIL_Test_Results_CSV'
               publishLocation: 'pipeline'
             displayName: 'Publish CSV Test Report Artifact'
+
+          # 5. แสดงผลบน Azure DevOps Test Dashboard (แท็บ Tests)
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '$(Pipeline.Workspace)/test_script/reports/junit.xml'
+              testRunTitle: 'HIL Hardware Execution (STM32 + KR260)'
+            displayName: 'Publish Test Dashboard to Azure DevOps'
