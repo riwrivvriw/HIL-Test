@@ -22,7 +22,7 @@ resources:
   pipelines:
     # 2.1 Trigger อัตโนมัติเมื่อ STM32 Flash เฟิร์มแวร์สำเร็จ
     - pipeline: stm32_firmware_pipeline
-      source: 'stm32-build-flash'
+      source: 'STM32-Build-Flash'
       trigger:
         branches:
           include:
@@ -30,7 +30,7 @@ resources:
 
     # 2.2 Trigger อัตโนมัติเมื่อ KR260 Deploy Bitstream หรือ Python App สำเร็จ
     - pipeline: kr260_deploy_pipeline
-      source: 'kr260-deploy'
+      source: 'kr260_deploy'
       trigger:
         branches:
           include:
