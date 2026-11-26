@@ -40,13 +40,14 @@ stages:
           - bash: |
               set -e
               echo "=== 1. Checking Python Application Syntax ==="
-              python3 -m pip install --upgrade pip
-              if [ -f "python_app/requirements.txt" ]; then
-                pip install -r python_app/requirements.txt
+              # py_compile เป็น Built-in module ของ Python ไม่ต้องพึ่งพาเครือข่ายภายนอก
+              if find python_app -name "*.py" | grep -q .; then
+                echo ">> Found Python source files in python_app, validating syntax..."
+                find python_app -name "*.py" -exec python3 -m py_compile {} +
+                echo ">> Python application syntax check PASSED."
+              else
+                echo ">> No Python files found in python_app yet (Placeholder mode). Skipping syntax check."
               fi
-              # ตรวจจับ Syntax Error ในทุกไฟล์ .py ภายใน python_app
-              find python_app -name "*.py" -exec python3 -m py_compile {} +
-              echo ">> Python application syntax check PASSED."
             displayName: 'Verify Python Application Syntax'
 
           - bash: |
