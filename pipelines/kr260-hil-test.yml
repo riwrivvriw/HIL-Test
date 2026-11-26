@@ -29,12 +29,13 @@ resources:
             - '*'
 
     # 2.2 Trigger อัตโนมัติเมื่อ KR260 Deploy Bitstream หรือ Python App สำเร็จ
-    - pipeline: kr260_deploy_pipeline
-      source: 'kr260-deploy'
-      trigger:
-        branches:
-          include:
-            - '*'
+    # หมายเหตุ: นำเครื่องหมาย # ออกหลังจากกด 'New pipeline' สร้างชื่อ 'kr260-deploy' ในหน้าเว็บ Azure DevOps แล้ว
+    # - pipeline: kr260_deploy_pipeline
+    #   source: 'kr260-deploy'
+    #   trigger:
+    #     branches:
+    #       include:
+    #         - '*'
 
 stages:
   # ----------------------------------------------------------------------------
