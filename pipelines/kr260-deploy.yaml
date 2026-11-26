@@ -1,0 +1,152 @@
+# ==============================================================================
+# Pipeline 2: Kria KR260 DUT Deployment CD
+# Deploys FPGA Bitstream (xmutil Hot-Reload) & Python Control Application via SSH
+# ==============================================================================
+
+trigger:
+  branches:
+    include:
+      - '*'
+  paths:
+    include:
+      - bit/**
+      - python_app/**
+      - pipelines/kr260-deploy.yaml
+
+variables:
+  # กำหนดค่า Network Connection ของบอร์ด KR260 (ปรับเปลี่ยนตาม IP จริงในวง LAN)
+  KR260_HOST: '192.168.1.100'
+  KR260_PORT: '22'
+  KR260_USER: 'petalinux'
+  KR260_APP_DIR: '/home/petalinux/app'
+  KR260_FW_DIR: '/lib/firmware/xilinx/kr260_app'
+  # หาก KR260 ยังไม่ได้ต่อเปิดใช้งาน ให้ตั้งค่าเป็น false เพื่อให้ Pipeline ผ่านได้โดยไม่ติด error
+  KR260_STRICT_DEPLOY: 'false'
+
+stages:
+  # ----------------------------------------------------------------------------
+  # Stage 1: ตรวจสอบความถูกต้องของโค้ดและแพ็ก Artifacts บน Cloud
+  # ----------------------------------------------------------------------------
+  - stage: Lint_And_Pack_KR260
+    displayName: '1. Lint & Package KR260 Artifacts (Cloud)'
+    pool:
+      vmImage: 'ubuntu-latest'
+    jobs:
+      - job: Verify_Code
+        displayName: 'Verify Python Syntax & Check Bitstream Assets'
+        steps:
+          - checkout: self
+
+          - bash: |
+              set -e
+              echo "=== 1. Checking Python Application Syntax ==="
+              python3 -m pip install --upgrade pip
+              if [ -f "python_app/requirements.txt" ]; then
+                pip install -r python_app/requirements.txt
+              fi
+              # ตรวจจับ Syntax Error ในทุกไฟล์ .py ภายใน python_app
+              find python_app -name "*.py" -exec python3 -m py_compile {} +
+              echo ">> Python application syntax check PASSED."
+            displayName: 'Verify Python Application Syntax'
+
+          - bash: |
+              set -e
+              echo "=== 2. Inspecting FPGA Bitstream Assets (/bit) ==="
+              ls -la bit/
+              
+              # ตรวจสอบว่ามีไฟล์จำเป็นสำหรับ Kria App Store (xmutil) หรือไม่
+              if ls bit/*.bit.bin 1> /dev/null 2>&1; then
+                echo ">> Found Kria Bitstream (.bit.bin)"
+              fi
+              if ls bit/*.dtbo 1> /dev/null 2>&1; then
+                echo ">> Found Device Tree Overlay (.dtbo)"
+              fi
+              if [ -f "bit/shell.json" ]; then
+                echo ">> Found shell.json metadata"
+              fi
+            displayName: 'Inspect FPGA Bitstream Package'
+
+          # แพ็กเป็น Artifacts แยกกันอย่างเป็นสัดส่วน
+          - publish: $(System.DefaultWorkingDirectory)/python_app
+            artifact: kr260-python-app
+            displayName: 'Publish kr260-python-app Artifact'
+
+          - publish: $(System.DefaultWorkingDirectory)/bit
+            artifact: kr260-bitstream
+            displayName: 'Publish kr260-bitstream Artifact'
+
+  # ----------------------------------------------------------------------------
+  # Stage 2: Deploy ข้ามเครือข่ายไปยังบอร์ด KR260 (รันบน Linux HIL PC - CTHTD198)
+  # ----------------------------------------------------------------------------
+  - stage: Deploy_To_KR260
+    displayName: '2. Deploy Assets to KR260 Target (Linux PC)'
+    dependsOn: Lint_And_Pack_KR260
+    condition: succeeded()
+    pool:
+      name: 'hil'                    # Self-hosted Agent CTHTD198 ที่อยู่ในวง LAN เดียวกับ KR260
+    jobs:
+      - job: Execute_Deployment
+        displayName: 'SSH Sync & xmutil Hot-Reload'
+        steps:
+          - checkout: none
+
+          - download: current
+            artifact: kr260-python-app
+          - download: current
+            artifact: kr260-bitstream
+
+          - bash: |
+              set -e
+              echo "=========================================================="
+              echo "  KR260 DUT DEPLOYMENT: $(KR260_USER)@$(KR260_HOST)"
+              echo "=========================================================="
+
+              # 1. ทดสอบว่าบอร์ด KR260 ต่ออยู่ในวง Network และเปิดเครื่องอยู่หรือไม่
+              KR260_ONLINE=false
+              if nc -z -w 3 "$(KR260_HOST)" "$(KR260_PORT)" 2>/dev/null || ping -c 1 -W 2 "$(KR260_HOST)" >/dev/null 2>&1; then
+                KR260_ONLINE=true
+                echo "[INFO] KR260 is ONLINE and reachable at $(KR260_HOST):$(KR260_PORT)"
+              else
+                echo "[WARN] KR260 is OFFLINE or unreachable at $(KR260_HOST):$(KR260_PORT)"
+              fi
+
+              if [ "$KR260_ONLINE" = false ]; then
+                if [ "$(KR260_STRICT_DEPLOY)" = "true" ]; then
+                  echo "[ERROR] KR260_STRICT_DEPLOY is set to true. Aborting deployment!"
+                  exit 1
+                else
+                  echo "[INFO] Standalone HIL Mode: Skipping physical deployment (Mock test will continue)."
+                  exit 0
+                fi
+              fi
+
+              # 2. Deploy FPGA Bitstream ผ่าน xmutil (ถ้ามีไฟล์ .bit.bin / .dtbo)
+              BIT_DIR="$(Pipeline.Workspace)/kr260-bitstream"
+              if ls "$BIT_DIR"/*.bit.bin 1> /dev/null 2>&1 || ls "$BIT_DIR"/*.dtbo 1> /dev/null 2>&1; then
+                echo "=== Deploying FPGA Bitstream & DTBO to $(KR260_FW_DIR) ==="
+                ssh -o StrictHostKeyChecking=no -p $(KR260_PORT) $(KR260_USER)@$(KR260_HOST) "sudo mkdir -p $(KR260_FW_DIR)"
+                scp -P $(KR260_PORT) -r "$BIT_DIR"/* $(KR260_USER)@$(KR260_HOST):$(KR260_FW_DIR)/
+                
+                echo "=== Hot-reloading Bitstream using xmutil ==="
+                ssh -o StrictHostKeyChecking=no -p $(KR260_PORT) $(KR260_USER)@$(KR260_HOST) "sudo xmutil unloadapp 2>/dev/null || true; sudo xmutil loadapp kr260_app"
+                echo ">> FPGA Bitstream loaded successfully!"
+              else
+                echo "[INFO] No new FPGA bitstream package found in /bit. Skipping bitstream reload."
+              fi
+
+              # 3. Deploy Python Control Application
+              APP_DIR="$(Pipeline.Workspace)/kr260-python-app"
+              if [ -d "$APP_DIR" ]; then
+                echo "=== Syncing Python Application to $(KR260_APP_DIR) ==="
+                ssh -o StrictHostKeyChecking=no -p $(KR260_PORT) $(KR260_USER)@$(KR260_HOST) "mkdir -p $(KR260_APP_DIR)"
+                scp -P $(KR260_PORT) -r "$APP_DIR"/* $(KR260_USER)@$(KR260_HOST):$(KR260_APP_DIR)/
+
+                # สั่งรีสตาร์ท Daemon บน KR260 (ถ้ามีการติดตั้ง service ไว้)
+                ssh -o StrictHostKeyChecking=no -p $(KR260_PORT) $(KR260_USER)@$(KR260_HOST) "sudo systemctl restart kr260-controller 2>/dev/null || true"
+                echo ">> Python application deployed successfully!"
+              fi
+
+              echo "=========================================================="
+              echo "  KR260 Deployment Completed Successfully!"
+              echo "=========================================================="
+            displayName: 'Deploy Assets to KR260 Target'

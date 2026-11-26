@@ -1,72 +1,76 @@
 # ==============================================================================
-# Pipeline 2: Closed-Loop HIL Testbench (DUT: KR260 | Mock Plant: STM32)
-# Azure Cloud (Verify & Pack) -> Linux HIL PC (CTHTD198) -> Hardware Test -> CSV
+# Pipeline 3: Closed-Loop HIL Testbench (DUT: KR260 | Mock Plant: STM32)
+# Azure Cloud (Verify Testbench) -> Linux HIL PC (CTHTD198) -> Hardware Test -> CSV
 # ==============================================================================
 
-# ปิด Push Trigger โดยตรง เพื่อให้รันอัตโนมัติเมื่อ STM32 Flash สำเร็จ (Pipeline Chaining)
-trigger: none
+# ------------------------------------------------------------------------------
+# 1. Direct Trigger: ทำงานเมื่อมีการแก้สคริปต์ทดสอบหรือไฟล์คอนฟิก HIL
+# ------------------------------------------------------------------------------
+trigger:
+  branches:
+    include:
+      - '*'
+  paths:
+    include:
+      - test_script/**
+      - pipelines/kr260-hil-test.yml
 
 # ------------------------------------------------------------------------------
-# Chained Trigger: ทำงานอัตโนมัติทันทีเมื่อ Pipeline stm32-build-flash รันสำเร็จ
+# 2. Chained Triggers: ทำงานอัตโนมัติเมื่อ Pipeline ฝั่ง Firmware หรือ DUT เสร็จสมบูรณ์
 # ------------------------------------------------------------------------------
 resources:
   pipelines:
+    # 2.1 Trigger อัตโนมัติเมื่อ STM32 Flash เฟิร์มแวร์สำเร็จ
     - pipeline: stm32_firmware_pipeline
-      source: 'stm32-build-flash'    # ชื่อ Pipeline ของ STM32 ใน Azure DevOps
+      source: 'stm32-build-flash'
       trigger:
         branches:
           include:
-            - '*'                    # ทำงานเมื่อ STM32 รันสำเร็จบนทุก Branch
+            - '*'
+
+    # 2.2 Trigger อัตโนมัติเมื่อ KR260 Deploy Bitstream หรือ Python App สำเร็จ
+    - pipeline: kr260_deploy_pipeline
+      source: 'kr260-deploy'
+      trigger:
+        branches:
+          include:
+            - '*'
 
 stages:
   # ----------------------------------------------------------------------------
-  # Stage 1: รันบน Azure Cloud (Microsoft-Hosted Agent) เพื่อ Build & Verify Artifacts
+  # Stage 1: ตรวจสอบความถูกต้องของสคริปต์ทดสอบและ Dry-Run บน Azure Cloud
   # ----------------------------------------------------------------------------
   - stage: Build_And_Test_On_Azure
-    displayName: '1. Verify Scripts & Pack Artifacts (Azure Cloud)'
+    displayName: '1. Verify Test Scripts & Pack Artifacts (Cloud)'
     pool:
       vmImage: 'ubuntu-latest'
     jobs:
       - job: Build_Verify_Pack
-        displayName: 'Verify Code, Syntax & Publish Artifacts'
+        displayName: 'Verify Pytest Syntax & Test Collection'
         steps:
           - checkout: self
 
-          # 1.1 ติดตั้ง Python และตรวจสอบโค้ดฝั่ง python_app และ test_script
+          # 1.1 ติดตั้ง Python Dependencies และตรวจสอบความถูกต้องของ Testbench
           - bash: |
               set -e
               python3 -m pip install --upgrade pip
               pip install -r test_script/requirements.txt
 
-              echo "=== 1. Checking Python Syntax ==="
-              find test_script python_app -name "*.py" -exec python3 -m py_compile {} + 2>/dev/null || true
+              echo "=== 1. Checking Test Script Python Syntax ==="
+              find test_script -name "*.py" -exec python3 -m py_compile {} +
 
               echo "=== 2. Checking Pytest Collection (Dry-Run) ==="
               cd test_script
               pytest tests/ --collect-only
             displayName: '1. Syntax Check & Pytest Dry-Run on Azure'
 
-          # 1.2 ตรวจสอบไฟล์ในโฟลเดอร์ bit (FPGA Bitstream สำหรับ KR260)
-          - bash: |
-              echo "=== Checking /bit folder contents (FPGA Bitstreams) ==="
-              ls -la bit/
-            displayName: '2. Verify /bit Directory'
-
-          # 1.3 แพ็ก Artifacts สำหรับการทดสอบ (รองรับทั้ง STM32 เดี่ยวๆ และ KR260 ในอนาคต)
-          - publish: $(System.DefaultWorkingDirectory)/bit
-            artifact: bit
-            displayName: 'Publish /bit Artifact'
-
-          - publish: $(System.DefaultWorkingDirectory)/python_app
-            artifact: python_app
-            displayName: 'Publish /python_app Artifact'
-
+          # 1.2 แพ็ก Artifact เฉพาะส่วนชุดทดสอบ (Test Scripts & Clinical Scenarios)
           - publish: $(System.DefaultWorkingDirectory)/test_script
             artifact: test_script
             displayName: 'Publish /test_script Artifact'
 
   # ----------------------------------------------------------------------------
-  # Stage 2: รันบน Linux HIL PC (CTHTD198) ทดสอบ Hardware In The Loop
+  # Stage 2: รันบน Linux HIL PC (CTHTD198) เชื่อมต่อฮาร์ดแวร์จริง STM32 + KR260
   # ----------------------------------------------------------------------------
   - stage: HIL_Execution
     displayName: '2. Execute HIL Tests (Linux HIL PC)'
@@ -76,15 +80,11 @@ stages:
       name: 'hil'                    # Self-hosted Agent CTHTD198
     jobs:
       - job: Run_HIL_Suite
-        displayName: 'Download Artifacts & Run Hardware Tests'
+        displayName: 'Run Hardware Tests & Publish Reports'
         timeoutInMinutes: 30
         steps:
           - checkout: none
 
-          - download: current
-            artifact: bit
-          - download: current
-            artifact: python_app
           - download: current
             artifact: test_script
 
@@ -98,7 +98,7 @@ stages:
               lsof -t /dev/ttyACM* 2>/dev/null | xargs -r kill -9 2>/dev/null || true
               sleep 1
 
-              # 2. จัดการ Virtual Environment
+              # 2. จัดการ Virtual Environment บนเครื่อง Agent
               echo "=== 2. Setting up Python Virtual Environment ==="
               if [ ! -d ".venv" ]; then
                   python3 -m venv .venv
