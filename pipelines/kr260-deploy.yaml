@@ -1,6 +1,8 @@
 # ==============================================================================
-# Pipeline 2: Kria KR260 DUT Deployment CD
-# Deploys FPGA Bitstream (xmutil Hot-Reload) & Python Control Application via SSH
+# Pipeline 2: Kria KR260 Firmware Packaging & DUT Deployment CD
+# 1. Validates XSA & Automatically Builds 3-File Package (.bit.bin, .dtbo, shell.json)
+# 2. Publishes Kria Firmware Package as Azure Pipeline Artifact
+# 3. Deploys to Physical KR260 Board via SSH & Hot-reloads via xmutil loadapp
 # ==============================================================================
 
 trigger:
@@ -11,37 +13,50 @@ trigger:
     include:
       - bit/**
       - python_app/**
+      - scripts/**
       - pipelines/kr260-deploy.yaml
 
 variables:
-  # กำหนดค่า Network Connection ของบอร์ด KR260 (ปรับเปลี่ยนตาม IP จริงในวง LAN)
+  # Self-hosted Agent Pool (pool เดียวกันที่มี 2 agents)
+  POOL_NAME: 'hil'
+  
+  # กำหนดชื่อ Agent เจาะจงแต่ละเครื่อง (Demands Targeting)
+  # เปลี่ยนชื่อตามชื่อ Agent ที่ตั้งไว้ใน Azure DevOps -> Agent Pools -> hil -> Agents
+  BUILD_AGENT_NAME: 'CTHTD340'     # เครื่องที่มี Vivado/Vitis สำหรับ Build แพ็กเกจ
+  DEPLOY_AGENT_NAME: 'CTHTD198'    # เครื่องที่ต่อกับบอร์ด KR260 / ST-Link สำหรับ HIL Deploy
+
+  # กำหนดค่า Network Connection ของบอร์ด KR260
   KR260_HOST: '192.168.1.100'
   KR260_PORT: '22'
   KR260_USER: 'petalinux'
   KR260_APP_DIR: '/home/petalinux/app'
   KR260_FW_DIR: '/lib/firmware/xilinx/kr260_app'
-  # หาก KR260 ยังไม่ได้ต่อเปิดใช้งาน ให้ตั้งค่าเป็น false เพื่อให้ Pipeline ผ่านได้โดยไม่ติด error
+  KR260_APP_NAME: 'kr260_app'
   KR260_STRICT_DEPLOY: 'false'
 
 stages:
   # ----------------------------------------------------------------------------
-  # Stage 1: ตรวจสอบความถูกต้องของโค้ดและแพ็ก Artifacts บน Cloud
+  # Stage 1: รันบน Agent เฉพาะทาง (CTHTD340) แปลง XSA เป็น 3 ไฟล์ Kria App
   # ----------------------------------------------------------------------------
-  - stage: Lint_And_Pack_KR260
-    displayName: '1. Lint & Package KR260 Artifacts (Cloud)'
-    pool:
-      vmImage: 'ubuntu-latest'
+  - stage: Build_And_Package_KR260
+    displayName: '1. Build & Package KR260 Firmware (XSA -> 3 Files)'
     jobs:
-      - job: Verify_Code
-        displayName: 'Verify Python Syntax & Check Bitstream Assets'
+      - job: Package_Firmware
+        displayName: 'Validate XSA, Generate 3-File Package & Publish Artifact'
+        pool:
+          name: $(POOL_NAME)
+          demands:
+            - Agent.Name -equals $(BUILD_AGENT_NAME)
+        workspace:
+          clean: all
         steps:
           - checkout: self
 
+          # 1.1 ตรวจสอบไวยากรณ์ Python Application Syntax
           - bash: |
               set -e
               echo "=== 1. Checking Python Application Syntax ==="
-              # py_compile เป็น Built-in module ของ Python ไม่ต้องพึ่งพาเครือข่ายภายนอก
-              if find python_app -name "*.py" | grep -q .; then
+              if find python_app -name "*.py" 2>/dev/null | grep -q .; then
                 echo ">> Found Python source files in python_app, validating syntax..."
                 find python_app -name "*.py" -exec python3 -m py_compile {} +
                 echo ">> Python application syntax check PASSED."
@@ -50,51 +65,80 @@ stages:
               fi
             displayName: 'Verify Python Application Syntax'
 
+          # 1.2 ตรวจสอบไฟล์ XSA และรันสคริปต์สร้างแพ็กเกจ 3 ไฟล์
           - bash: |
               set -e
-              echo "=== 2. Inspecting FPGA Bitstream Assets (/bit) ==="
-              ls -la bit/
-              
-              # ตรวจสอบว่ามีไฟล์จำเป็นสำหรับ Kria App Store (xmutil) หรือไม่
-              if ls bit/*.bit.bin 1> /dev/null 2>&1; then
-                echo ">> Found Kria Bitstream (.bit.bin)"
-              fi
-              if ls bit/*.dtbo 1> /dev/null 2>&1; then
-                echo ">> Found Device Tree Overlay (.dtbo)"
-              fi
-              if [ -f "bit/shell.json" ]; then
-                echo ">> Found shell.json metadata"
-              fi
-            displayName: 'Inspect FPGA Bitstream Package'
+              echo "=========================================================="
+              echo "=== 2. Building Kria Package from Vivado XSA ==="
+              echo "=========================================================="
 
-          # แพ็กเป็น Artifacts แยกกันอย่างเป็นสัดส่วน
+              chmod +x scripts/make_kria_app.sh
+
+              # ตรวจสอบว่าในโฟลเดอร์ bit/ มีไฟล์ .xsa หรือไม่
+              if ls bit/*.xsa 1> /dev/null 2>&1; then
+                echo ">> Found Vivado XSA in bit/. Running packaging script..."
+                ./scripts/make_kria_app.sh bit $(KR260_APP_NAME) bit/$(KR260_APP_NAME)
+              elif ls bit/*.bit.bin 1> /dev/null 2>&1 && ls bit/*.dtbo 1> /dev/null 2>&1; then
+                echo ">> Found pre-built 3-file package in bit/. Staging to bit/$(KR260_APP_NAME)..."
+                mkdir -p bit/$(KR260_APP_NAME)
+                cp bit/*.bit.bin bit/$(KR260_APP_NAME)/$(KR260_APP_NAME).bit.bin
+                cp bit/*.dtbo bit/$(KR260_APP_NAME)/$(KR260_APP_NAME).dtbo
+                if [ -f "bit/shell.json" ]; then
+                  cp bit/shell.json bit/$(KR260_APP_NAME)/shell.json
+                else
+                  cat << 'EOF' > bit/$(KR260_APP_NAME)/shell.json
+{
+  "shell_type": "XRT_FLAT",
+  "num_slots": "1"
+}
+EOF
+                fi
+              else
+                echo "❌ [ERROR] No .xsa file or pre-built firmware package found in bit/!"
+                echo "   Please place exactly 1 .xsa file in bit/ directory."
+                exit 1
+              fi
+
+              # ตรวจสอบความถูกต้องของ 3 ไฟล์ก่อนส่งออก
+              echo "=== Verifying Generated Kria 3-File Package ==="
+              ls -lh bit/$(KR260_APP_NAME)/
+              test -s bit/$(KR260_APP_NAME)/$(KR260_APP_NAME).bit.bin
+              test -s bit/$(KR260_APP_NAME)/$(KR260_APP_NAME).dtbo
+              test -s bit/$(KR260_APP_NAME)/shell.json
+              echo ">> All 3 files verified successfully!"
+            displayName: 'Build & Verify 3-File Kria Package'
+
+          # 1.3 Publish Artifact: Kria 3-File Firmware Package (.bit.bin, .dtbo, shell.json)
+          - publish: $(System.DefaultWorkingDirectory)/bit/$(KR260_APP_NAME)
+            artifact: kr260-firmware-package
+            displayName: 'Publish kr260-firmware-package Artifact (3 Files)'
+
+          # 1.4 Publish Artifact: Python Application
           - publish: $(System.DefaultWorkingDirectory)/python_app
             artifact: kr260-python-app
             displayName: 'Publish kr260-python-app Artifact'
 
-          - publish: $(System.DefaultWorkingDirectory)/bit
-            artifact: kr260-bitstream
-            displayName: 'Publish kr260-bitstream Artifact'
-
   # ----------------------------------------------------------------------------
-  # Stage 2: Deploy ข้ามเครือข่ายไปยังบอร์ด KR260 (รันบน Linux HIL PC - CTHTD198)
+  # Stage 2: รันบน Agent ฝั่งฮาร์ดแวร์ (CTHTD198) Deploy ข้ามไปยังบอร์ด KR260
   # ----------------------------------------------------------------------------
   - stage: Deploy_To_KR260
     displayName: '2. Deploy Assets to KR260 Target (Linux PC)'
-    dependsOn: Lint_And_Pack_KR260
+    dependsOn: Build_And_Package_KR260
     condition: succeeded()
-    pool:
-      name: 'hil'                    # Self-hosted Agent CTHTD198 ที่อยู่ในวง LAN เดียวกับ KR260
     jobs:
       - job: Execute_Deployment
         displayName: 'SSH Sync & xmutil Hot-Reload'
+        pool:
+          name: $(POOL_NAME)
+          demands:
+            - Agent.Name -equals $(DEPLOY_AGENT_NAME)
         steps:
           - checkout: none
 
           - download: current
-            artifact: kr260-python-app
+            artifact: kr260-firmware-package
           - download: current
-            artifact: kr260-bitstream
+            artifact: kr260-python-app
 
           - bash: |
               set -e
@@ -121,18 +165,18 @@ stages:
                 fi
               fi
 
-              # 2. Deploy FPGA Bitstream ผ่าน xmutil (ถ้ามีไฟล์ .bit.bin / .dtbo)
-              BIT_DIR="$(Pipeline.Workspace)/kr260-bitstream"
-              if ls "$BIT_DIR"/*.bit.bin 1> /dev/null 2>&1 || ls "$BIT_DIR"/*.dtbo 1> /dev/null 2>&1; then
-                echo "=== Deploying FPGA Bitstream & DTBO to $(KR260_FW_DIR) ==="
+              # 2. Deploy 3-File FPGA Package (.bit.bin, .dtbo, shell.json) ผ่าน xmutil
+              FW_DIR="$(Pipeline.Workspace)/kr260-firmware-package"
+              if [ -d "$FW_DIR" ] && [ -f "$FW_DIR/$(KR260_APP_NAME).bit.bin" ]; then
+                echo "=== Deploying 3-File Package to $(KR260_FW_DIR) ==="
                 ssh -o StrictHostKeyChecking=no -p $(KR260_PORT) $(KR260_USER)@$(KR260_HOST) "sudo mkdir -p $(KR260_FW_DIR)"
-                scp -P $(KR260_PORT) -r "$BIT_DIR"/* $(KR260_USER)@$(KR260_HOST):$(KR260_FW_DIR)/
+                scp -P $(KR260_PORT) -r "$FW_DIR"/* $(KR260_USER)@$(KR260_HOST):$(KR260_FW_DIR)/
                 
                 echo "=== Hot-reloading Bitstream using xmutil ==="
-                ssh -o StrictHostKeyChecking=no -p $(KR260_PORT) $(KR260_USER)@$(KR260_HOST) "sudo xmutil unloadapp 2>/dev/null || true; sudo xmutil loadapp kr260_app"
-                echo ">> FPGA Bitstream loaded successfully!"
+                ssh -o StrictHostKeyChecking=no -p $(KR260_PORT) $(KR260_USER)@$(KR260_HOST) "sudo xmutil unloadapp 2>/dev/null || true; sudo xmutil loadapp $(KR260_APP_NAME)"
+                echo ">> FPGA Bitstream and Device Tree loaded successfully!"
               else
-                echo "[INFO] No new FPGA bitstream package found in /bit. Skipping bitstream reload."
+                echo "[INFO] No new FPGA firmware package found. Skipping bitstream reload."
               fi
 
               # 3. Deploy Python Control Application
@@ -150,4 +194,4 @@ stages:
               echo "=========================================================="
               echo "  KR260 Deployment Completed Successfully!"
               echo "=========================================================="
-            displayName: 'Deploy Assets to KR260 Target'
+            displayName: 'Deploy 3 Files & Python App to KR260 Target'

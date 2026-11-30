@@ -1,0 +1,8 @@
+filename,full_path,file_size_mb,is_valid_wav,sample_rate_hz,channels,channel_desc,sample_width_bytes,bit_depth,total_frames,duration_sec,duration_formatted,bitrate_kbps,nyquist_hz,matching_txt_exists,annotation_events_count,hz_status,dominant_hz,error_message
+record_080524001_1.wav,C:\Users\th62034660\Downloads\28595741\record_080524001_1.wav,65.09,True,48000,1,Mono,3,24,22750848,473.98,07:53,1152.0,24000.0,True,147,PASS,,
+record_080524002_2.wav,C:\Users\th62034660\Downloads\28595741\record_080524002_2.wav,63.87,True,48000,1,Mono,3,24,22322304,465.05,07:45,1152.0,24000.0,True,264,PASS,,
+record_100524001_1.wav,C:\Users\th62034660\Downloads\28595741\record_100524001_1.wav,207.02,True,48000,1,Mono,3,24,72357120,1507.44,25:07,1152.0,24000.0,True,696,PASS,,
+record_100524001_2.wav,C:\Users\th62034660\Downloads\28595741\record_100524001_2.wav,207.02,True,48000,1,Mono,3,24,72357120,1507.44,25:07,1152.0,24000.0,True,281,PASS,,
+record_150524003_1.wav,C:\Users\th62034660\Downloads\28595741\record_150524003_1.wav,64.67,True,48000,1,Mono,3,24,22603392,470.9,07:50,1152.0,24000.0,True,434,PASS,,
+record_300424001_1.wav,C:\Users\th62034660\Downloads\28595741\record_300424001_1.wav,71.32,True,48000,1,Mono,3,24,24925824,519.29,08:39,1152.0,24000.0,True,523,PASS,,
+record_300424001_2.wav,C:\Users\th62034660\Downloads\28595741\record_300424001_2.wav,71.32,True,48000,1,Mono,3,24,24925824,519.29,08:39,1152.0,24000.0,True,570,PASS,,
