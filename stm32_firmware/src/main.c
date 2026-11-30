@@ -20,6 +20,7 @@
 #include <string.h>
 #include <strings.h>
 
+#include "dut/dut_pwm_receiver.h"
 #include "kr260/kr260_pwm_receiver.h"
 #include "gi_state_machine.h"
 #include "audio_leak.h"
@@ -77,9 +78,9 @@ static void plant_sim_thread_entry(void *p1, void *p2, void *p3)
     const float dt = 0.05f;
 
     while (1) {
-        // 1. อ่านอินพุตจาก KR260 (PWM และ GPIO)
-        float pump_duty = kr260_pwm_get_duty_cycle();
-        uint32_t pwm_freq = kr260_pwm_get_frequency_hz();
+        // 1. อ่านอินพุตจาก DUT (PWM และ GPIO)
+        float pump_duty = dut_pwm_get_duty_cycle();
+        uint32_t pwm_freq = dut_pwm_get_frequency_hz();
         bool start_stop_io = io_controller_get_start_stop();
         bool doctor_estop_btn = io_controller_get_doctor_estop();
         bool kr260_tripped = io_controller_get_safety_tripped();
@@ -178,7 +179,7 @@ static int cmd_hil_status(const struct shell *sh, size_t argc, char **argv)
         "{\"chip_id\": \"0x%02X\", \"state\": \"%s\", \"state_id\": %d, "
         "\"pressure_kpa\": %.2f, \"target_kpa\": %.2f, \"pump_duty\": %.2f, \"pwm_freq_hz\": %u, "
         "\"leak\": %s, \"valve_open\": %s, \"audio_active\": %s, "
-        "\"start_stop_io\": %s, \"estop\": %s, \"doctor_estop_btn\": %s, \"kr260_safety_tripped\": %s, "
+        "\"start_stop_io\": %s, \"estop\": %s, \"doctor_estop_btn\": %s, \"kr260_safety_tripped\": %s, \"dut_safety_tripped\": %s, "
         "\"camera_scene\": \"%s\", \"auto\": %s}",
         g_i2c_buffer[REG_CHIP_ID],
         gi_state_to_str(s.state),
@@ -193,6 +194,7 @@ static int cmd_hil_status(const struct shell *sh, size_t argc, char **argv)
         s.start_stop_io ? "true" : "false",
         s.estop_active ? "true" : "false",
         s.doctor_estop_btn ? "true" : "false",
+        s.kr260_safety_tripped ? "true" : "false",
         s.kr260_safety_tripped ? "true" : "false",
         s.camera_scene,
         s.auto_simulation ? "true" : "false");
@@ -535,10 +537,10 @@ int main(void)
     }
     update_eeprom_memory();
 
-    // 4. เริ่มต้น PWM Receiver จาก KR260
-    int ret = kr260_pwm_receiver_init();
+    // 4. เริ่มต้น PWM Receiver จาก DUT
+    int ret = dut_pwm_receiver_init();
     if (ret != 0) {
-        LOG_WRN("KR260 PWM Receiver init returned %d (Pin may not be driven yet)", ret);
+        LOG_WRN("DUT PWM Receiver init returned %d (Pin may not be driven yet)", ret);
     }
 
     LOG_INF("I2C Target registered at address 0x%02X successfully.", TARGET_I2C_ADDR);

@@ -28,6 +28,14 @@
         hil-target            = &pressure_target;
         hil-master            = &i2c2;
         hil-audio-i2s         = &i2s2;
+        /* Generic DUT Aliases */
+        dut-pwm               = &kr260_pwm_input;
+        dut-start-stop        = &kr260_start_stop_output;
+        dut-estop-btn         = &kr260_estop_button_output;
+        dut-solenoid          = &kr260_solenoid_input;
+        dut-safety-tripped    = &kr260_safety_tripped_input;
+        dut-estop             = &kr260_safety_tripped_input;
+        /* Legacy Backward-Compatible Aliases */
         kr260-pwm             = &kr260_pwm_input;
         kr260-start-stop      = &kr260_start_stop_output;
         kr260-estop-btn       = &kr260_estop_button_output;

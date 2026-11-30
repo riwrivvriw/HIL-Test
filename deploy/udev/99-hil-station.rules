@@ -1,0 +1,53 @@
+# ==============================================================================
+# 99-hil-station.rules: Linux udev Rules for Multi-Slot HIL Test Station
+# Location on Linux Server: /etc/udev/rules.d/99-hil-station.rules
+# Reload command: sudo udevadm control --reload-rules && sudo udevadm trigger
+# ==============================================================================
+# จุดเด่นของสถาปัตยกรรมนี้ (Zero-Maintenance / Auto-Detection):
+# 1. ใช้ "Physical USB Port Topology Binding" (ผูกตามช่องเสียบพอร์ตฮาร์ดแวร์ KERNELS)
+# 2. จองพอร์ตล่วงหน้าครบทุกสล็อต (Slot 1 - 4) ตั้งแต่แรก
+# 3. ไม่ต้องระบุ idVendor หรือ idProduct ทำให้เอาบอร์ดรุ่นใหม่ยี่ห้อใดมาเสียบ ก็ใช้งานได้ทันที!
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# SLOT 1: Port Pair 1 (Bus 1, Hub Port 2.1 & 2.2)
+# ------------------------------------------------------------------------------
+# Slot 1 Plant Mock (STM32H5 Nucleo)
+SUBSYSTEM=="tty", KERNELS=="1-2.1:*", SYMLINK+="hil/slot1_mock", MODE="0666", GROUP="dialout"
+# Slot 1 DUT (เสียบบอร์ดใดๆ ก็ตาม จะกลายเป็น slot1_dut_serial ทันที)
+SUBSYSTEM=="tty", KERNELS=="1-2.2:*", SYMLINK+="hil/slot1_dut_serial", MODE="0666", GROUP="dialout"
+
+# ------------------------------------------------------------------------------
+# SLOT 2: Port Pair 2 (Bus 1, Hub Port 2.3 & 2.4)
+# ------------------------------------------------------------------------------
+# Slot 2 Plant Mock (STM32H5 Nucleo)
+SUBSYSTEM=="tty", KERNELS=="1-2.3:*", SYMLINK+="hil/slot2_mock", MODE="0666", GROUP="dialout"
+# Slot 2 DUT (รองรับ STM32, ESP32, NXP, RP2040, FTDI โดยไม่ต้องแก้ rule อีก)
+SUBSYSTEM=="tty", KERNELS=="1-2.4:*", SYMLINK+="hil/slot2_dut_serial", MODE="0666", GROUP="dialout"
+
+# ------------------------------------------------------------------------------
+# SLOT 3: Port Pair 3 (Bus 1, Hub Port 2.5 & 2.6)
+# ------------------------------------------------------------------------------
+# Slot 3 Plant Mock (STM32H5 Nucleo)
+SUBSYSTEM=="tty", KERNELS=="1-2.5:*", SYMLINK+="hil/slot3_mock", MODE="0666", GROUP="dialout"
+# Slot 3 DUT
+SUBSYSTEM=="tty", KERNELS=="1-2.6:*", SYMLINK+="hil/slot3_dut_serial", MODE="0666", GROUP="dialout"
+
+# ------------------------------------------------------------------------------
+# SLOT 4: Port Pair 4 (Bus 1, Hub Port 2.7 & 2.8)
+# ------------------------------------------------------------------------------
+# Slot 4 Plant Mock (STM32H5 Nucleo)
+SUBSYSTEM=="tty", KERNELS=="1-2.7:*", SYMLINK+="hil/slot4_mock", MODE="0666", GROUP="dialout"
+# Slot 4 DUT
+SUBSYSTEM=="tty", KERNELS=="1-2.8:*", SYMLINK+="hil/slot4_dut_serial", MODE="0666", GROUP="dialout"
+
+# ------------------------------------------------------------------------------
+# Fallback Specific Rules (จับคู่ด้วย Serial Number เฉพาะกรณีไม่ได้ใช้ USB Hub)
+# ------------------------------------------------------------------------------
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{serial}=="002900223132510A38373335", SYMLINK+="hil/slot1_mock_fallback", MODE="0666"
+SUBSYSTEM=="tty", ATTRS{idVendor}=="0483", ATTRS{serial}=="003A00453132510A38373336", SYMLINK+="hil/slot2_mock_fallback", MODE="0666"
+
+# ------------------------------------------------------------------------------
+# USB Relay Modules for DUT Power Cycling (Hard Reset / Power Measurement)
+# ------------------------------------------------------------------------------
+SUBSYSTEM=="usb", ATTRS{idVendor}=="16c0", ATTRS{idProduct}=="05df", SYMLINK+="hil/power_relays", MODE="0666"

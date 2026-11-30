@@ -92,6 +92,7 @@ stages:
               # 1. ปลดล็อกพอร์ต Serial ของ STM32 (/dev/ttyACM*) ป้องกันพอร์ตชน
               echo "=== 1. Unlocking STM32 Serial Port ==="
               lsof -t /dev/ttyACM* 2>/dev/null | xargs -r kill -9 2>/dev/null || true
+              sudo chmod 666 /dev/ttyACM* 2>/dev/null || true
               sleep 1
 
               # 2. จัดการ Virtual Environment บนเครื่อง Agent

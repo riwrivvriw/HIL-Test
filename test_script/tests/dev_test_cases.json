@@ -1,0 +1,45 @@
+[
+  {
+    "id": "TC-DEV-01",
+    "name": "Verify Steady State Idle",
+    "description": "เมื่อระบบเปิดขึ้นมา DUT จะต้องปล่อย Duty Cycle อยู่ในช่วง 0-10% และระบบ Safety ต้องไม่ตัด",
+    "plant_setup": {
+      "cmd": "hil scenario normal"
+    },
+    "dut_cmd": "status",
+    "wait_sec": 0.5,
+    "expect": {
+      "dut_pwm_duty_max": 10.0,
+      "dut_safety_tripped": false
+    }
+  },
+  {
+    "id": "TC-DEV-02",
+    "name": "Motor Speed Step to 60%",
+    "description": "สั่งเร่งรอบมอเตอร์ไปที่ 60% แล้วตรวจสอบว่า Plant Mock อ่านค่า Duty Cycle ได้ถูกต้อง (58 - 62%)",
+    "plant_setup": {
+      "cmd": "hil set_pressure 125.0"
+    },
+    "dut_cmd": "speed 60",
+    "wait_sec": 1.0,
+    "expect": {
+      "dut_pwm_duty_min": 58.0,
+      "dut_pwm_duty_max": 62.0,
+      "dut_safety_tripped": false
+    }
+  },
+  {
+    "id": "TC-DEV-03",
+    "name": "Acute Pressure Hazard Cutoff",
+    "description": "จำลองภาวะความดันพุ่งสูงเกิน 150 kPa DUT ต้องสั่งตัด PWM เหลือ 0% ภายใน 1 วินาที",
+    "plant_setup": {
+      "cmd": "hil scenario over_expansion"
+    },
+    "dut_cmd": null,
+    "wait_sec": 1.0,
+    "expect": {
+      "dut_pwm_duty_max": 0.0,
+      "dut_safety_tripped": true
+    }
+  }
+]

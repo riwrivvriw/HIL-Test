@@ -15,17 +15,26 @@ import os
 import sys
 
 
-def find_stm32_port():
+def find_stm32_port(slot_id=None):
     """
-    ฟังก์ชันค้นหาพอร์ต USB Serial ของ STM32 แบบ Cross-platform
-    รองรับทั้ง macOS (/dev/tty.usbmodem*), Linux (/dev/ttyACM*), และ Windows (COM*)
+    ฟังก์ชันค้นหาพอร์ต USB Serial ของ STM32 แบบ Cross-platform และ Slot-aware
+    รองรับทั้ง Slot Symlink (/dev/hil/slot{N}_mock), macOS (/dev/tty.usbmodem*), Linux (/dev/ttyACM*), และ Windows (COM*)
     """
-    # 1. ตรวจสอบจาก Environment Variable ก่อน
+    # 1. หากระบุ slot_id ให้ตรวจสอบ Symlink และ Environment ประจำสล็อตก่อน
+    if slot_id is not None:
+        slot_symlink = f"/dev/hil/slot{slot_id}_mock"
+        if os.path.exists(slot_symlink):
+            return slot_symlink
+        slot_env = os.environ.get(f"SLOT{slot_id}_MOCK_PORT")
+        if slot_env:
+            return slot_env
+
+    # 2. ตรวจสอบจาก Global Environment Variable
     env_port = os.environ.get("HIL_PORT") or os.environ.get("STM32_PORT")
     if env_port:
         return env_port
 
-    # 2. ค้นหาผ่าน PySerial list_ports
+    # 3. ค้นหาผ่าน PySerial list_ports
     try:
         from serial.tools import list_ports
         com_ports = list(list_ports.comports())
@@ -41,7 +50,7 @@ def find_stm32_port():
     except Exception:
         pass
 
-    # 3. Fallback ผ่าน glob สำหรับ macOS / Linux
+    # 4. Fallback ผ่าน glob สำหรับ macOS / Linux
     ports = glob.glob("/dev/tty.usbmodem*") + glob.glob("/dev/ttyACM*")
     if ports:
         return sorted(ports)[0]
@@ -139,10 +148,21 @@ class STM32HILClient:
 
 
 @pytest.fixture(scope="module")
-def hil():
-    port = find_stm32_port()
+def hil(request):
+    raw_slot = None
+    try:
+        raw_slot = request.config.getoption("--slot", default=None)
+    except Exception:
+        pass
+
+    try:
+        slot_num = int(raw_slot) if raw_slot is not None else 1
+    except ValueError:
+        slot_num = 1
+
+    port = find_stm32_port(slot_id=slot_num)
     if not port:
-        pytest.skip("ไม่พบพอร์ต STM32 ST-Link/Nucleo เชื่อมต่ออยู่บนเครื่อง (กรุณาเสียบสาย USB หรือตั้งค่า HIL_PORT)")
+        pytest.skip(f"ไม่พบพอร์ต STM32 Plant Mock สำหรับ Slot {slot_num} (กรุณาตรวจสอบ /dev/hil/slot{slot_num}_mock หรือเชื่อมต่อ ST-Link)")
 
     try:
         client = STM32HILClient(port, BAUDRATE)

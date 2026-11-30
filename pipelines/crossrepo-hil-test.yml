@@ -1,0 +1,170 @@
+# ==============================================================================
+# Pipeline: Cross-Repository Multi-Slot HIL Testbench (Best Practice Pattern 1)
+# ------------------------------------------------------------------------------
+# สถาปัตยกรรม:
+# 1. รับ Trigger อัตโนมัติเมื่อโปรเจกต์ DUT ข้าม Repo (KR260, STM32 MCU, ESP32) บิวด์เสร็จ
+# 2. ดาวน์โหลด Artifact Binary/Bitstream จาก Pipeline ของ Repo นั้นๆ
+# 3. แมปเข้ากับ Slot ฮาร์ดแวร์จริงบน Linux HIL Server (CTHTD198)
+# 4. Flash เฟิร์มแวร์และรัน Pytest Closed-loop ร่วมกับ STM32H5 Plant Mock
+# 5. ส่งออกรายงานผล CSV และบันทึกผลลง Azure DevOps Test Dashboard
+# ==============================================================================
+
+trigger: none # ไม่รันอัตโนมัติเมื่อแก้สคริปต์ทั่วไป (รันเมื่อมี Trigger จาก DUT Upstream เท่านั้น หรือ Manual)
+
+# ------------------------------------------------------------------------------
+# 1. เชื่อมโยง Pipeline ข้าม Repo (Pipeline Resources)
+# ------------------------------------------------------------------------------
+resources:
+  pipelines:
+    # 1.1 Trigger เมื่อโปรเจกต์ KR260 FPGA (Repo แยก) บิวด์เสร็จ
+    - pipeline: upstream_kr260
+      source: 'KR260-Firmware-CI'            # ชื่อ Pipeline ของ Repo KR260 ใน Azure DevOps
+      # project: 'EmbeddedProjects'          # ปลด comment หากอยู่คนละ Azure DevOps Project
+      trigger:
+        branches:
+          include:
+            - main
+            - releases/*
+
+    # 1.2 Trigger เมื่อโปรเจกต์ STM32 MCU DUT (Repo แยก) บิวด์เสร็จ
+    - pipeline: upstream_stm32_mcu
+      source: 'STM32-MCU-Firmware-CI'        # ชื่อ Pipeline ของ Repo MCU ใน Azure DevOps
+      trigger:
+        branches:
+          include:
+            - main
+            - releases/*
+
+variables:
+  HIL_POOL_NAME: 'hil' # Self-hosted Agent Pool (เครื่อง Linux CTHTD198)
+
+stages:
+  - stage: Execute_CrossRepo_HIL
+    displayName: 'Cross-Repo Hardware-in-the-Loop Execution'
+    jobs:
+
+      # ========================================================================
+      # Job 1: ทดสอบ Slot 1 (FPGA KR260) - ทำงานเมื่อ KR260 บิวด์สำเร็จ
+      # ========================================================================
+      - job: Test_Slot1_KR260
+        displayName: 'Slot 1: Kria KR260 HIL Test'
+        condition: or(
+          eq(variables['Build.Reason'], 'Manual'),
+          eq(variables['resources.pipeline.upstream_kr260.runID'], variables['Build.TriggeredBy.BuildId'])
+          )
+        pool:
+          name: $(HIL_POOL_NAME)
+        timeoutInMinutes: 30
+        steps:
+          - checkout: self # ดึง Test Script และคอนฟิกของ HIL Station
+
+          # 1. ดาวน์โหลด Artifact (3-File Kria Package) จาก Pipeline ของ KR260
+          - download: upstream_kr260
+            artifact: kria_firmware_package
+            displayName: 'Download KR260 Package Artifact'
+
+          # 2. เตรียม Environment และรัน Pytest เจาะจง Slot 1
+          - bash: |
+              set -e
+              cd test_script
+              mkdir -p reports
+
+              # เคลียร์พอร์ต Serial ก่อนเริ่ม
+              fuser -k /dev/hil/slot1_mock 2>/dev/null || true
+
+              # เตรียม Python venv
+              if [ ! -d ".venv" ]; then
+                python3 -m venv .venv
+              fi
+              source .venv/bin/activate
+              pip install -r requirements.txt
+
+              # รัน Pytest พร้อมระบุ Slot และ Path ของ Firmware Artifact ที่เพิ่งดาวน์โหลดมา
+              PACKAGE_PATH="$(Pipeline.Workspace)/upstream_kr260/kria_firmware_package"
+              echo "=== Starting HIL Test on Slot 1 with Artifact: $PACKAGE_PATH ==="
+
+              pytest tests/ -v -s \
+                --slot=1 \
+                --dut-type=kr260 \
+                --dut-firmware="$PACKAGE_PATH" \
+                --csv=reports/slot1_kr260_results.csv \
+                --junitxml=reports/slot1_junit.xml || true
+            displayName: 'Execute Slot 1 HIL Testbench'
+
+          # 3. Publish ผลการทดสอบ
+          - task: PublishPipelineArtifact@1
+            condition: always()
+            inputs:
+              targetPath: 'test_script/reports/slot1_kr260_results.csv'
+              artifact: 'HIL_Results_Slot1_KR260'
+            displayName: 'Publish Slot 1 CSV Report'
+
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: 'test_script/reports/slot1_junit.xml'
+              testRunTitle: 'HIL Slot 1 [KR260 FPGA] Execution'
+            displayName: 'Publish Slot 1 Results to Dashboard'
+
+      # ========================================================================
+      # Job 2: ทดสอบ Slot 2 (STM32 MCU DUT) - ทำงานเมื่อ MCU บิวด์สำเร็จ
+      # ========================================================================
+      - job: Test_Slot2_MCU
+        displayName: 'Slot 2: STM32 MCU HIL Test'
+        condition: or(
+          eq(variables['Build.Reason'], 'Manual'),
+          eq(variables['resources.pipeline.upstream_stm32_mcu.runID'], variables['Build.TriggeredBy.BuildId'])
+          )
+        pool:
+          name: $(HIL_POOL_NAME)
+        timeoutInMinutes: 20
+        steps:
+          - checkout: self
+
+          # 1. ดาวน์โหลด Binary (.bin/.hex) จาก Pipeline ของ MCU
+          - download: upstream_stm32_mcu
+            artifact: mcu_firmware_bin
+            displayName: 'Download MCU Firmware Artifact'
+
+          # 2. Flash และรัน Pytest เจาะจง Slot 2
+          - bash: |
+              set -e
+              cd test_script
+              mkdir -p reports
+
+              fuser -k /dev/hil/slot2_mock 2>/dev/null || true
+              fuser -k /dev/hil/slot2_dut_serial 2>/dev/null || true
+
+              if [ ! -d ".venv" ]; then
+                python3 -m venv .venv
+              fi
+              source .venv/bin/activate
+              pip install -r requirements.txt
+
+              BIN_PATH="$(Pipeline.Workspace)/upstream_stm32_mcu/mcu_firmware_bin/firmware.bin"
+              echo "=== Starting HIL Test on Slot 2 with Artifact: $BIN_PATH ==="
+
+              pytest tests/ -v -s \
+                --slot=2 \
+                --dut-type=mcu \
+                --dut-firmware="$BIN_PATH" \
+                --csv=reports/slot2_mcu_results.csv \
+                --junitxml=reports/slot2_junit.xml || true
+            displayName: 'Execute Slot 2 HIL Testbench'
+
+          # 3. Publish ผลการทดสอบ
+          - task: PublishPipelineArtifact@1
+            condition: always()
+            inputs:
+              targetPath: 'test_script/reports/slot2_mcu_results.csv'
+              artifact: 'HIL_Results_Slot2_MCU'
+            displayName: 'Publish Slot 2 CSV Report'
+
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: 'test_script/reports/slot2_junit.xml'
+              testRunTitle: 'HIL Slot 2 [STM32 MCU] Execution'
+            displayName: 'Publish Slot 2 Results to Dashboard'

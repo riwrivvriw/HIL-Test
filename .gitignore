@@ -9,6 +9,9 @@ __pycache__/
 build/
 .west/
 
+# Test Reports
+reports/
+
 .DS_Store
 
 note.txt

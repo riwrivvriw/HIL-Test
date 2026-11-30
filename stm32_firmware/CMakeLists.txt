@@ -33,5 +33,5 @@ target_sources(app PRIVATE
     src/gi_state_machine.c
     src/audio_leak.c
     src/io_controller.c
-    src/kr260/kr260_pwm_receiver.c
+    src/dut/dut_pwm_receiver.c
 )

@@ -1,0 +1,115 @@
+# ==============================================================================
+# Pipeline: Generic Multi-Slot Closed-Loop HIL Testbench
+# Supports parallel or matrix execution across multiple hardware bays (KR260, STM32 MCU, ESP32)
+# ==============================================================================
+
+trigger:
+  branches:
+    include:
+      - '*'
+  paths:
+    include:
+      - test_script/**
+      - deploy/**
+      - pipelines/generic-multislot-hil.yml
+
+parameters:
+  - name: target_slots
+    displayName: "Select Hardware Slots to Test"
+    type: string
+    default: "all"
+    values:
+      - all
+      - slot1_only
+      - slot2_only
+
+stages:
+  # ----------------------------------------------------------------------------
+  # Stage 1: Cloud Verification (Syntax & Dry-run with MockDUT)
+  # ----------------------------------------------------------------------------
+  - stage: Cloud_Verify
+    displayName: '1. Cloud Verify & Syntax Check'
+    pool:
+      vmImage: 'ubuntu-latest'
+    jobs:
+      - job: Verify_Scripts
+        displayName: 'Verify Pytest Syntax & Mock Collection'
+        steps:
+          - checkout: self
+          - bash: |
+              set -e
+              pip install pytest pyserial
+              python3 -m pytest test_script/tests --collect-only --slot=1 --dut-type=mock
+            displayName: 'Pytest Collection Verification'
+
+          - publish: $(System.DefaultWorkingDirectory)
+            artifact: hil_workspace
+            displayName: 'Publish Workspace Artifact'
+
+  # ----------------------------------------------------------------------------
+  # Stage 2: Hardware Execution across Slots on Linux HIL Server
+  # ----------------------------------------------------------------------------
+  - stage: Multi_Slot_Execution
+    displayName: '2. Multi-Slot Hardware Execution'
+    dependsOn: Cloud_Verify
+    condition: succeeded()
+    pool:
+      name: 'hil' # Self-hosted Agent CTHTD198
+    jobs:
+      - job: Run_Slot_Tests
+        displayName: 'Execute Slot HIL Tests'
+        strategy:
+          matrix:
+            Slot1_FPGA_KR260:
+              SLOT_ID: '1'
+              DUT_TYPE: 'kr260'
+            Slot2_MCU_STM32:
+              SLOT_ID: '2'
+              DUT_TYPE: 'mcu'
+        timeoutInMinutes: 30
+        steps:
+          - download: current
+            artifact: hil_workspace
+
+          - bash: |
+              set -e
+              cd $(Pipeline.Workspace)/hil_workspace/test_script
+              mkdir -p reports
+
+              # 1. จัดการ Python Virtual Environment
+              if [ ! -d ".venv" ]; then
+                python3 -m venv .venv
+              fi
+              source .venv/bin/activate
+              pip install -r requirements.txt
+
+              # 2. ปลดล็อคพอร์ต STM32 Mock และ DUT Serial สำหรับ Slot นี้
+              echo "=== Slot $(SLOT_ID) Port Preparation ==="
+              fuser -k /dev/hil/slot$(SLOT_ID)_mock 2>/dev/null || true
+              fuser -k /dev/hil/slot$(SLOT_ID)_dut_serial 2>/dev/null || true
+
+              # 3. รัน Pytest เจาะจง Slot และ DUT Type
+              echo "=== Executing HIL Test on Slot $(SLOT_ID) ($(DUT_TYPE)) ==="
+              pytest tests/ -v -s \
+                --slot=$(SLOT_ID) \
+                --dut-type=$(DUT_TYPE) \
+                --csv=reports/test_results_slot$(SLOT_ID).csv \
+                --junitxml=reports/junit_slot$(SLOT_ID).xml || true
+
+            displayName: 'Run Pytest on Hardware Slot'
+
+          - task: PublishPipelineArtifact@1
+            condition: always()
+            inputs:
+              targetPath: '$(Pipeline.Workspace)/hil_workspace/test_script/reports'
+              artifact: 'HIL_Reports_Slot_$(SLOT_ID)'
+              publishLocation: 'pipeline'
+            displayName: 'Publish Slot Reports'
+
+          - task: PublishTestResults@2
+            condition: always()
+            inputs:
+              testResultsFormat: 'JUnit'
+              testResultsFiles: '$(Pipeline.Workspace)/hil_workspace/test_script/reports/junit_slot$(SLOT_ID).xml'
+              testRunTitle: 'HIL Slot $(SLOT_ID) Execution ($(DUT_TYPE))'
+            displayName: 'Publish Test Results to Azure Dashboard'

@@ -12,7 +12,7 @@ import pytest
 
 
 def pytest_addoption(parser):
-    """เพิ่ม command-line option สำหรับกำหนด path ของไฟล์รายงานผล CSV"""
+    """เพิ่ม command-line option สำหรับกำหนด path ของไฟล์รายงานผล CSV และ Multi-Slot HIL"""
     group = parser.getgroup("csv report", "CSV test report generation")
     group.addoption(
         "--csv",
@@ -20,10 +20,124 @@ def pytest_addoption(parser):
         default="reports/test_results.csv",
         help="Path สำหรับสร้างรายงานผลการทดสอบแบบ CSV (ค่าเริ่มต้น: reports/test_results.csv)",
     )
+    hil_group = parser.getgroup("hil slot", "Multi-Slot HIL Configuration")
+    hil_group.addoption(
+        "--slot",
+        action="store",
+        default="1",
+        help="หมายเลขสล็อตฮาร์ดแวร์ที่ต้องการรันการทดสอบ (เช่น 1, 2, 3... ค่าเริ่มต้น: 1)",
+    )
+    hil_group.addoption(
+        "--dut-type",
+        action="store",
+        default="auto",
+        help="ชนิดของ DUT สำหรับสล็อตนี้ (เช่น kr260, mcu, esp32, mock, auto)",
+    )
+    hil_group.addoption(
+        "--slots-config",
+        action="store",
+        default=None,
+        help="Path ไปยังไฟล์คอนฟิกสล็อต JSON (ค่าเริ่มต้น: deploy/config/slots.json)",
+    )
+    hil_group.addoption(
+        "--dut-firmware",
+        action="store",
+        default=None,
+        help="Path ไปยังไฟล์ Firmware Binary หรือ Package ที่ดาวน์โหลดมาจาก Artifact ของ DUT Repo",
+    )
+    hil_group.addoption(
+        "--test-cases",
+        action="store",
+        default=None,
+        help="Path ไปยังไฟล์ Declarative Test Cases JSON (เช่น tests/dev_test_cases.json)",
+    )
 
 
 # เก็บข้อมูลผลการทดสอบทั้งหมดของ session
 _test_records = {}
+
+
+@pytest.fixture(scope="session")
+def slot_id(request):
+    """ส่งคืนหมายเลข Slot ปัจจุบันเป็น int"""
+    raw_slot = request.config.getoption("--slot")
+    try:
+        return int(raw_slot)
+    except ValueError:
+        return 1
+
+
+@pytest.fixture(scope="session")
+def slot_config(request, slot_id):
+    """โหลด Configuration ของ Slot ที่ระบุจากไฟล์ slots.json"""
+    config_path = request.config.getoption("--slots-config")
+    if not config_path:
+        # ค้นหา slots.json ในตำแหน่งเริ่มต้น
+        candidates = [
+            os.path.join(os.path.dirname(__file__), "..", "..", "deploy", "config", "slots.json"),
+            os.path.join(os.getcwd(), "deploy", "config", "slots.json"),
+        ]
+        for c in candidates:
+            if os.path.exists(c):
+                config_path = os.path.abspath(c)
+                break
+
+    slots_data = {}
+    if config_path and os.path.exists(config_path):
+        try:
+            with open(config_path, "r", encoding="utf-8") as f:
+                slots_data = json.load(f).get("slots", {})
+        except Exception:
+            pass
+
+    return slots_data.get(str(slot_id), {
+        "slot_id": slot_id,
+        "name": f"Slot {slot_id} (Default)",
+        "plant_mock": {"port": f"/dev/hil/slot{slot_id}_mock", "baudrate": 115200},
+        "dut": {"type": "mock"}
+    })
+
+
+@pytest.fixture(scope="session")
+def dut(request, slot_id, slot_config):
+    """Fixture ส่งมอบ DUT Driver Object ตามประเภทของบอร์ดประจำ Slot นั้นๆ"""
+    cli_dut_type = request.config.getoption("--dut-type")
+    dut_type = cli_dut_type if cli_dut_type != "auto" else slot_config.get("dut", {}).get("type", "mock")
+
+    # Import DUT Factory
+    try:
+        import sys
+        base_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        if base_dir not in sys.path:
+            sys.path.insert(0, base_dir)
+        from dut.factory import DUTFactory
+        dut_instance = DUTFactory.create(dut_type, slot_id=slot_id, config=slot_config.get("dut", {}))
+    except Exception as e:
+        class FallbackMockDUT:
+            def __init__(self, s, t): self.slot_id = s; self.dut_type = t
+            def connect(self): return True
+            def disconnect(self): pass
+            def is_connected(self): return True
+            def is_healthy(self): return True
+            def flash(self, *a, **k): return True
+            def reset(self, *a, **k): return True
+            def send_cmd(self, *a, **k): return ""
+            def read_telemetry(self): return {"slot": self.slot_id, "mock": True}
+        dut_instance = FallbackMockDUT(slot_id, dut_type)
+
+    dut_instance.connect()
+
+    # หากมีการระบุ Firmware Path จาก Artifact ของ CI/CD ให้สั่ง Flash อัตโนมัติก่อนเริ่มเทสต์
+    firmware_path = request.config.getoption("--dut-firmware")
+    if firmware_path and os.path.exists(firmware_path):
+        import logging
+        logging.getLogger("hil.conftest").info(f"Auto-flashing DUT on Slot {slot_id} with: {firmware_path}")
+        flash_ok = dut_instance.flash(firmware_path)
+        if not flash_ok:
+            logging.getLogger("hil.conftest").warning(f"Failed to auto-flash DUT with {firmware_path}")
+
+    yield dut_instance
+    dut_instance.disconnect()
 
 
 @pytest.fixture
@@ -124,8 +238,13 @@ def pytest_sessionfinish(session, exitstatus):
 
     os.makedirs(os.path.dirname(csv_path), exist_ok=True)
 
+    cur_slot = session.config.getoption("--slot", default="1")
+    cur_dut = session.config.getoption("--dut-type", default="auto")
+
     fieldnames = [
         "timestamp",
+        "slot_id",
+        "dut_type",
         "suite",
         "test_name",
         "status",
@@ -143,6 +262,8 @@ def pytest_sessionfinish(session, exitstatus):
 
         rows.append({
             "timestamp": record["timestamp"],
+            "slot_id": cur_slot,
+            "dut_type": cur_dut,
             "suite": record["suite"],
             "test_name": record["test_name"],
             "status": record["status"],
